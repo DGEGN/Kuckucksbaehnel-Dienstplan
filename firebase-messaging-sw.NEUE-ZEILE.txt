@@ -1,0 +1,4 @@
+// Diese zwei Zeilen ganz ans ENDE von firebase-messaging-sw.js einfügen (deine Firebase-Werte dort nicht ändern):
+
+// Nötig, damit Chrome die Seite als installierbare App anbietet (tut sonst nichts).
+self.addEventListener("fetch", () => {});

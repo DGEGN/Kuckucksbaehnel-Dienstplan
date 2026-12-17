@@ -4,8 +4,8 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover" />
 <title>Dienstplan · Kuckucks-Bähnel</title>
-<link rel="icon" type="image/png" href="assets/logo.png">
-<link rel="apple-touch-icon" href="assets/logo.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#263c2b">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -135,6 +135,12 @@
         <button type="button" id="pushToggleBtn" class="btn btn-brass btn-block">🔔 Benachrichtigungen einschalten</button>
         <p class="rg-hint">Tipp: Auf jedem Gerät, das Nachrichten bekommen soll, einmal einschalten. Auf dem iPhone muss die App dafür zum Home-Bildschirm hinzugefügt sein.</p>
       </div>
+      <div class="panel" id="installBox">
+        <div class="panel-head"><h2>📲 Als App installieren</h2><span class="panel-sub">wie eine normale App</span></div>
+        <p class="rg-hint" id="installText">Die Dienstplan-App lässt sich auf dem Startbildschirm installieren. Sie öffnet sich dann ohne Adresszeile, und Benachrichtigungen laufen über die App-Einstellungen.</p>
+        <button type="button" id="installBtn" class="btn btn-brass btn-block hidden">📲 App installieren</button>
+        <p class="rg-hint hidden" id="installManuell">Chrome (Android): Menü <strong>⋮</strong> → <strong>App installieren</strong> (oder „Zum Startbildschirm hinzufügen“). iPhone: Teilen → „Zum Home-Bildschirm“.</p>
+      </div>
     </section>
 
     <!-- ================= TAB: ADMIN ================= -->
@@ -179,6 +185,29 @@
     }
     window.addEventListener('error', function (e) { zeigeFehler('Skriptfehler: ' + e.message + ' (' + (e.filename || '?') + ':' + e.lineno + ':' + e.colno + ')'); });
     window.addEventListener('unhandledrejection', function (e) { zeigeFehler('Unbehandelter Fehler: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason))); });
+  })();
+</script>
+<script>
+  // Installierbare App: Service Worker beim Start registrieren, Installationsknopf bereitstellen
+  (function () {
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", function () { navigator.serviceWorker.register("./firebase-messaging-sw.js").catch(function () {}); });
+    }
+    var angebot = null;
+    var installiert = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+    function zeige() {
+      var b = document.getElementById("installBtn"), m = document.getElementById("installManuell"), t = document.getElementById("installText");
+      if (!b) return;
+      if (installiert) { t.textContent = "✅ Du nutzt die App bereits als installierte App."; b.classList.add("hidden"); m.classList.add("hidden"); return; }
+      b.classList.toggle("hidden", !angebot);
+      m.classList.toggle("hidden", !!angebot);
+    }
+    window.addEventListener("beforeinstallprompt", function (e) { e.preventDefault(); angebot = e; zeige(); });
+    window.addEventListener("appinstalled", function () { installiert = true; angebot = null; zeige(); });
+    document.addEventListener("click", function (e) {
+      if (e.target && e.target.id === "installBtn" && angebot) { angebot.prompt(); angebot.userChoice.finally(function () { angebot = null; zeige(); }); }
+    });
+    document.addEventListener("DOMContentLoaded", zeige);
   })();
 </script>
 <script type="module" src="app.js"></script>

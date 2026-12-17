@@ -1,7 +1,7 @@
 // Push-Nachrichten zu einem bestimmten Fahrtag (nur für Admins sichtbar).
 // Im Dienstplan: Tag antippen -> unten erscheint der Kasten "Push für diesen Fahrtag".
 import { getApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getFirestore, collection, doc, getDoc, getDocs, query, where, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, query, where, addDoc, deleteDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
 const db = getFirestore(getApp());
@@ -63,26 +63,45 @@ async function eigeneSenden(tag, text) {
   meldung("Nachricht ist in der Warteschlange.");
 }
 
+// Tag komplett aus dem Kalender nehmen: Bedarf, Einplanungen und Meldungen dieses Tages löschen
+async function tagAufraeumen(tag) {
+  if (!confirm(`Alles zum ${kurz(tag)} entfernen (Bedarf, eingeplante Personen, Verfügbarkeiten)?\n\nDas kann nicht rückgängig gemacht werden.`)) return;
+  let n = 0;
+  for (const st of Object.keys(STANDORTE)) {
+    try { await deleteDoc(doc(db, "dienstplan", `${tag}_${st}`)); n++; } catch (e) { /* gibt es nicht / keine Berechtigung */ }
+  }
+  for (const sammlung of ["dienste", "verfuegbarkeit"]) {
+    const s = await getDocs(query(collection(db, sammlung), where("fahrtag", "==", tag)));
+    for (const d of s.docs) { try { await deleteDoc(d.ref); n++; } catch (e) { /* weiter */ } }
+  }
+  meldung("Tag bereinigt.");
+}
+
 function einfuegen() {
   const knopf = ZIEL.querySelector('[data-dp="einplanen"]');
   const alt = document.getElementById("fpBox");
   if (!knopf) { if (alt) alt.remove(); return; }
   const tag = knopf.dataset.tag;
-  if (alt && alt.dataset.tag === tag) return;
+  const ohneFahrt = !ZIEL.querySelector('[data-dp="fahrt-loeschen"]');
+  const schluessel = tag + (ohneFahrt ? "-leer" : "");
+  if (alt && alt.dataset.tag === schluessel) return;
   if (alt) alt.remove();
   const box = document.createElement("div");
-  box.id = "fpBox"; box.dataset.tag = tag;
+  box.id = "fpBox"; box.dataset.tag = schluessel;
   box.style.cssText = "margin-top:14px;padding:12px;border:2px solid #b8862b;border-radius:12px;background:#fffaf0";
   box.innerHTML = `
     <strong>📣 Push für diesen Fahrtag (${kurz(tag)})</strong>
     <div style="margin:8px 0"><button type="button" class="btn btn-brass btn-small" id="fpOffen">Offene Dienste melden</button></div>
     <input type="text" id="fpText" maxlength="180" placeholder="Eigene Nachricht zu diesem Tag" style="width:100%;margin-bottom:8px" value="">
-    <button type="button" class="btn btn-ghost btn-small" id="fpSend">Eigene Nachricht senden</button>`;
+    <button type="button" class="btn btn-ghost btn-small" id="fpSend">Eigene Nachricht senden</button>
+    ${ohneFahrt ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed #b8862b"><small>Dieser Tag hat keine Fahrt mehr, steht aber noch im Kalender.</small><br><button type="button" class="activity-storno-btn" id="fpAufraeumen">🧹 Tag komplett aus dem Kalender entfernen</button></div>` : ""}`;
   ZIEL.appendChild(box);
   const inp = box.querySelector("#fpText");
   if (eingabe.tag === tag) inp.value = eingabe.text;
   inp.addEventListener("input", () => { eingabe = { tag, text: inp.value }; });
   box.querySelector("#fpOffen").addEventListener("click", () => offeneSenden(tag).catch((e) => meldung("Fehler: " + e.message)));
+  const au = box.querySelector("#fpAufraeumen");
+  if (au) au.addEventListener("click", () => tagAufraeumen(tag).catch((e) => meldung("Fehler: " + e.message)));
   box.querySelector("#fpSend").addEventListener("click", () => eigeneSenden(tag, inp.value).catch((e) => meldung("Fehler: " + e.message)));
 }
 

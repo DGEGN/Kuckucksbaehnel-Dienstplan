@@ -447,5 +447,12 @@ service cloud.firestore {
         && request.resource.data.text is string && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 200;
       allow update, delete: if false;
     }
+
+    // Geheime Zugangsdaten (z. B. GitHub-Token für den Sofortversand): nur Admins dürfen lesen,
+    // geschrieben wird ausschließlich in der Firebase-Konsole.
+    match /geheim/{docId} {
+      allow read: if istAdmin();
+      allow write: if false;
+    }
   }
 }

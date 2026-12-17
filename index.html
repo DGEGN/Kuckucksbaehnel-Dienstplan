@@ -183,7 +183,7 @@
       line.textContent = text;
       box.appendChild(line);
     }
-    window.addEventListener('error', function (e) { zeigeFehler('Skriptfehler: ' + e.message + ' (' + (e.filename || '?') + ':' + e.lineno + ':' + e.colno + ')'); });
+    window.addEventListener('error', function (e) { if (!e.filename && !e.lineno && /^Script error/i.test(e.message || '')) { console.warn('Unspezifischer Skriptfehler (ignoriert)', e); return; } zeigeFehler('Skriptfehler: ' + e.message + ' (' + (e.filename || '?') + ':' + e.lineno + ':' + e.colno + ')'); });
     window.addEventListener('unhandledrejection', function (e) { zeigeFehler('Unbehandelter Fehler: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason))); });
   })();
 </script>
@@ -212,5 +212,6 @@
 </script>
 <script type="module" src="app.js"></script>
 <script type="module" src="dispatch.js"></script>
+<script type="module" src="fahrt-push.js"></script>
 </body>
 </html>

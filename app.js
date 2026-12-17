@@ -877,7 +877,7 @@ async function tokenSpeichern(token) {
 
 async function pushAktivieren() {
   const perm = await Notification.requestPermission();
-  if (perm !== "granted") { showToast("Benachrichtigungen wurden nicht erlaubt."); renderPushStatus(); return; }
+  if (perm !== "granted") { showToast("Nicht erlaubt. Status des Browsers: " + perm + ". (granted = erlaubt, default = Abfrage nicht beantwortet, denied = abgelehnt)"); renderPushStatus(); return; }
   const token = await holeToken();
   if (!token) throw new Error("Kein Token erhalten (VAPID-Schlüssel prüfen).");
   await tokenSpeichern(token);

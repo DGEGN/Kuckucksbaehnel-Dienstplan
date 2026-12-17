@@ -1,9 +1,14 @@
 // Läuft alle paar Minuten in GitHub Actions (siehe .github/workflows/dienst-benachrichtigung.yml).
 // 1) Admin-Nachrichten aus der Warteschlange (pushAuftraege) versenden
-// 2) Einmal täglich: Fahrtage in genau 7 Tagen prüfen und bei unbesetzten Diensten erinnern
+// 2) Vertretungssuche: sobald jemand Ersatz sucht, geht eine Nachricht an alle anderen
+// 3) Einmal täglich (8–20 Uhr): Fahrtage in 7 und in 2 Tagen prüfen und bei unbesetzten Diensten erinnern
+// 4) Einmal täglich: jede eingeplante Person erinnert sich am Vortag an ihren Dienst
 import admin from "firebase-admin";
 
-const ERINNERUNG_TAGE_VORHER = 7;       // wie viele Tage vor dem Fahrtag erinnert wird
+const ERINNERUNGEN = [                  // Erinnerungen an unbesetzte Dienste: Tage vor dem Fahrtag
+  { tage: 7, key: "erinnerung" },
+  { tage: 2, key: "erinnerung2" }
+];
 const ERINNERUNG_AB_UHR = 8;            // frühestens ab dieser Uhrzeit (Berlin)
 const ERINNERUNG_BIS_UHR = 20;          // und nicht nach dieser Uhrzeit
 const STANDARD_BEDARF = 2;              // wie in der App: Sollbesetzung je Standort, wenn nichts eingestellt ist
@@ -44,18 +49,20 @@ async function main() {
   const fcm = admin.messaging();
 
   // ---------- Empfänger: Geräte aller freigegebenen Nutzer ----------
-  async function empfaenger() {
+  async function empfaenger({ nurUid, ohneUid } = {}) {
     const frei = new Set((await db.collection("benutzer").where("freigegeben", "==", true).get()).docs.map((d) => d.id));
     const liste = [];
     (await db.collection("pushTokens").get()).docs.forEach((d) => {
       if (!frei.has(d.id)) return;
+      if (nurUid && d.id !== nurUid) return;
+      if (ohneUid && d.id === ohneUid) return;
       (d.data().tokens || []).forEach((token) => liste.push({ uid: d.id, token }));
     });
     return liste;
   }
 
-  async function senden(titel, text) {
-    const ziele = await empfaenger();
+  async function senden(titel, text, filter) {
+    const ziele = await empfaenger(filter);
     let gesendet = 0;
     for (let i = 0; i < ziele.length; i += 500) {
       const teil = ziele.slice(i, i + 500);
@@ -86,39 +93,84 @@ async function main() {
     console.log(`Admin-Nachricht „${a.titel}“ an ${anzahl} Gerät(e) gesendet.`);
   }
 
-  // ---------- 2) Tägliche Erinnerung ----------
-  const jetzt = berlin();
-  if (jetzt.stunde < ERINNERUNG_AB_UHR || jetzt.stunde >= ERINNERUNG_BIS_UHR) { console.log("Außerhalb des Erinnerungsfensters."); return; }
-  const ziel = tagPlus(jetzt.tag, ERINNERUNG_TAGE_VORHER);
-  const logRef = db.collection("pushLog").doc(`erinnerung_${jetzt.tag}`);
-  if ((await logRef.get()).exists) { console.log("Erinnerung für heute schon erledigt."); return; }
+  const heute = berlin();
+  const zeitText = (d) => (d.von || d.bis) ? `${d.von || "?"}–${d.bis || "?"} Uhr` : "";
 
-  const fahrten = (await db.collection("fahrten").where("fahrtag", "==", ziel).get()).docs.map((d) => d.data());
-  let nachricht = null;
-  if (fahrten.length) {
-    const bedarf = {}, ist = {};
-    for (const st of Object.keys(STANDORTE)) {
-      const plan = await db.collection("dienstplan").doc(`${ziel}_${st}`).get();
-      if (plan.exists) bedarf[st] = plan.data().bedarf;
-      ist[st] = (await db.collection("dienste").where("fahrtag", "==", ziel).where("standort", "==", st).get()).size;
-    }
-    const luecken = fehlende(bedarf, ist);
-    if (luecken.length) {
-      const art = fahrten.find((f) => f.fahrtText)?.fahrtText || ART_NAME[fahrten[0].fahrtart] || "Fahrtag";
-      nachricht = {
-        titel: `Dienste am ${kurzDatum(ziel)} noch offen`,
-        text: `${art}: ` + luecken.map((l) => `${STANDORTE[l.standort]} ${l.fehlt} Person${l.fehlt === 1 ? "" : "en"}`).join(", ") + ". Wer kann?"
-      };
-    }
+  // ---------- 2) Vertretungssuche (jederzeit) ----------
+  const gesucht = (await db.collection("dienste").where("vertretungGesucht", "==", true).get()).docs
+    .filter((d) => d.data().fahrtag >= heute.tag);
+  const markerSnap = await db.collection("pushLog")
+    .where(admin.firestore.FieldPath.documentId(), ">=", "vertretung_")
+    .where(admin.firestore.FieldPath.documentId(), "<", "vertretung`").get();
+  const markerIds = new Set(markerSnap.docs.map((d) => d.id));
+  const gesuchtIds = new Set(gesucht.map((d) => "vertretung_" + d.id));
+  for (const d of gesucht) {
+    if (markerIds.has("vertretung_" + d.id)) continue;
+    const x = d.data();
+    const anzahl = await senden(
+      `Vertretung gesucht am ${kurzDatum(x.fahrtag)}`,
+      `${x.name || "Jemand"} sucht Ersatz für den Dienst in ${STANDORTE[x.standort] || x.standort}${zeitText(x) ? " (" + zeitText(x) + ")" : ""}. In der App „Übernehmen“ tippen.`,
+      { ohneUid: x.uid }
+    );
+    await db.collection("pushLog").doc("vertretung_" + d.id).set({ fahrtag: x.fahrtag, anzahl, zeit: admin.firestore.FieldValue.serverTimestamp() });
+    console.log(`Vertretungssuche gemeldet (${anzahl} Gerät(e)): ${x.name} ${x.fahrtag}`);
   }
-  let anzahl = 0;
-  if (nachricht) {
-    anzahl = await senden(nachricht.titel, nachricht.text);
-    console.log(`Erinnerung gesendet (${anzahl} Gerät(e)): ${nachricht.titel} – ${nachricht.text}`);
-  } else {
-    console.log(`Für ${ziel} ist nichts zu erinnern (kein Fahrtag oder alles besetzt).`);
+  // Suche beendet oder Dienst übernommen -> Marker löschen, damit eine neue Suche wieder meldet
+  for (const m of markerSnap.docs) if (!gesuchtIds.has(m.id)) await m.ref.delete();
+
+  // ---------- Ab hier nur im Zeitfenster ----------
+  if (heute.stunde < ERINNERUNG_AB_UHR || heute.stunde >= ERINNERUNG_BIS_UHR) { console.log("Außerhalb des Erinnerungsfensters."); return; }
+
+  // ---------- 3) Erinnerungen an unbesetzte Dienste (7 und 2 Tage vorher) ----------
+  for (const er of ERINNERUNGEN) {
+    const ziel = tagPlus(heute.tag, er.tage);
+    const logRef = db.collection("pushLog").doc(`${er.key}_${heute.tag}`);
+    if ((await logRef.get()).exists) { console.log(`Erinnerung ${er.tage} Tage vorher für heute schon erledigt.`); continue; }
+    const fahrten = (await db.collection("fahrten").where("fahrtag", "==", ziel).get()).docs.map((d) => d.data());
+    let nachricht = null;
+    if (fahrten.length) {
+      const bedarf = {}, ist = {};
+      for (const st of Object.keys(STANDORTE)) {
+        const plan = await db.collection("dienstplan").doc(`${ziel}_${st}`).get();
+        if (plan.exists) bedarf[st] = plan.data().bedarf;
+        ist[st] = (await db.collection("dienste").where("fahrtag", "==", ziel).where("standort", "==", st).get()).size;
+      }
+      const luecken = fehlende(bedarf, ist);
+      if (luecken.length) {
+        const art = fahrten.find((f) => f.fahrtText)?.fahrtText || ART_NAME[fahrten[0].fahrtart] || "Fahrtag";
+        nachricht = {
+          titel: er.tage <= 2 ? `Dringend: Dienste am ${kurzDatum(ziel)} noch offen` : `Dienste am ${kurzDatum(ziel)} noch offen`,
+          text: `${art}: ` + luecken.map((l) => `${STANDORTE[l.standort]} ${l.fehlt} Person${l.fehlt === 1 ? "" : "en"}`).join(", ") + (er.tage <= 2 ? ". Bitte kurzfristig eintragen!" : ". Wer kann?")
+        };
+      }
+    }
+    let anzahl = 0;
+    if (nachricht) {
+      anzahl = await senden(nachricht.titel, nachricht.text);
+      console.log(`Erinnerung ${er.tage} Tage vorher gesendet (${anzahl} Gerät(e)): ${nachricht.titel} – ${nachricht.text}`);
+    } else {
+      console.log(`Für ${ziel} ist nichts zu erinnern (kein Fahrtag oder alles besetzt).`);
+    }
+    await logRef.set({ zielTag: ziel, gesendet: !!nachricht, anzahl, zeit: admin.firestore.FieldValue.serverTimestamp() });
   }
-  await logRef.set({ zielTag: ziel, gesendet: !!nachricht, anzahl, zeit: admin.firestore.FieldValue.serverTimestamp() });
+
+  // ---------- 4) Persönliche Erinnerung am Vortag ----------
+  const morgen = tagPlus(heute.tag, 1);
+  const dienste = (await db.collection("dienste").where("fahrtag", "==", morgen).get()).docs;
+  for (const d of dienste) {
+    const x = d.data();
+    if (!x.uid) continue;
+    const ref = db.collection("pushLog").doc(`dienst_${d.id}_${morgen}`);
+    if ((await ref.get()).exists) continue;
+    const zeit = zeitText(x);
+    const anzahl = await senden(
+      "Morgen ist dein Dienst",
+      `${kurzDatum(morgen)}: Dienst in ${STANDORTE[x.standort] || x.standort}${zeit ? ", " + zeit : ""}.${x.vertretungGesucht ? " (Vertretung wird gesucht)" : ""}`,
+      { nurUid: x.uid }
+    );
+    await ref.set({ uid: x.uid, anzahl, zeit: admin.firestore.FieldValue.serverTimestamp() });
+    console.log(`Persönliche Erinnerung an ${x.name || x.uid} (${anzahl} Gerät(e)).`);
+  }
 }
 
 // Nur ausführen, wenn direkt gestartet (nicht beim Import in Tests)

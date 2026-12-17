@@ -1,0 +1,29 @@
+name: Dienst-Benachrichtigungen
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # alle 5 Minuten (GitHub startet manchmal etwas später)
+  workflow_dispatch:         # zum manuellen Testen: Actions -> Run workflow
+
+concurrency:
+  group: dienst-push
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  senden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: node scripts/benachrichtigen.mjs
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          APP_URL: https://dgegn.github.io/Kuckucksbaehnel-Dienstplan/

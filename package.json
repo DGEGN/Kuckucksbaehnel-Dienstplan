@@ -1,0 +1,9 @@
+{
+  "name": "kuckucksbaehnel-dienstplan-push",
+  "private": true,
+  "type": "module",
+  "description": "Versendet Push-Benachrichtigungen (Erinnerung an unbesetzte Dienste, Admin-Nachrichten)",
+  "dependencies": {
+    "firebase-admin": "^12.7.0"
+  }
+}

@@ -1,0 +1,451 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===========================================================
+    // Gemeinsame Hilfsfunktionen (aus der Fahrgastzählapp,
+    // unverändert – gelten jetzt auch für die Kassenapp-Collections)
+    // ===========================================================
+
+    // Ist das angemeldete Konto ein Admin? (Dokument wird ausschließlich
+    // manuell in der Firebase-Konsole angelegt, siehe README.)
+    function istAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Hat das Konto eine echte Museums-E-Mail-Adresse? (Betrachter sind i. d. R.
+    // anonym angemeldet und haben daher keine E-Mail im Auth-Token.)
+    function hatMuseumsEmail() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email.lower().matches('.*@eisenbahnmuseum-neustadt\\.de$');
+    }
+
+    // Bearbeiter-Rechte gibt es nur mit Museums-E-Mail UND nachdem ein Admin
+    // das Konto im Profil (benutzer/{uid}) freigeschaltet hat.
+    function istBearbeiter() {
+      return hatMuseumsEmail()
+        && exists(/databases/$(database)/documents/benutzer/$(request.auth.uid))
+        && get(/databases/$(database)/documents/benutzer/$(request.auth.uid)).data.freigegeben == true;
+    }
+
+    // ---------------------------------------------------------
+    // Archivierung: Statt einer geplanten Aufgabe um Mitternacht (würde den
+    // kostenpflichtigen Blaze-Tarif erfordern) wird bei jedem Schreibzugriff
+    // live geprüft, ob der Fahrtag bereits vorbei ist. Rechnet in UTC mit
+    // +24h Sicherheitsversatz, damit eine Fahrt im Zweifel eher etwas länger
+    // bearbeitbar bleibt, als zu früh gesperrt zu werden.
+    // ---------------------------------------------------------
+    function istDatumArchiviert(fahrtagStr) {
+      let teile = fahrtagStr.split('-');
+      let tagesende = timestamp.date(int(teile[0]), int(teile[1]), int(teile[2])) + duration.value(24, 'h');
+      return request.time >= tagesende;
+    }
+
+    function istFahrtArchiviert(fahrtId) {
+      return istDatumArchiviert(get(/databases/$(database)/documents/fahrten/$(fahrtId)).data.fahrtag);
+    }
+
+    // Kassenapp-Collections (kassenbuch, berichte, verkaeufe) verwenden als
+    // Dokument-ID direkt den Fahrtag (z. B. "2026-09-01") – ohne Standort-
+    // oder Zug-Suffix, da Kassenbuch/Verkaufsbericht/Verkäufe gemeinsam für
+    // alle Kassen an diesem Fahrtag gelten. split('_')[0] liefert bei einer
+    // ID ohne "_" einfach die komplette ID zurück, funktioniert also sowohl
+    // für reine Fahrtag-IDs als auch für ältere IDs mit Suffix.
+    function istKassenDatumArchiviert(docId) {
+      // Kassenbücher/Berichte/Verkäufe sind ab Mitternacht (deutsche Zeit) des
+      // Fahrtags für Normalnutzer endgültig gesperrt ("Nachtsprung").
+      // Offset: Sommerzeit (Apr–Okt) = UTC+2, sonst UTC+1 (Näherung, Umstellungs-
+      // wochenenden weichen um max. 1 Stunde ab).
+      let teile = docId.split('_')[0].split('-');
+      let versatz = (int(teile[1]) >= 4 && int(teile[1]) <= 10) ? 2 : 1;
+      let tagesende = timestamp.date(int(teile[0]), int(teile[1]), int(teile[2])) + duration.value(24 - versatz, 'h');
+      return request.time >= tagesende;
+    }
+
+    // Zeitpunkt des letzten Kassenschnitts (null, wenn noch keiner erfolgte)
+    function schnittBis(kassenId) {
+      return get(/databases/$(database)/documents/kassenbuch/$(kassenId)).data.get('schnittBis', null);
+    }
+
+    // ---------------------------------------------------------
+    // Benutzerprofile: bei der Registrierung mit freigegeben=false angelegt,
+    // nur ein Admin darf das Feld anschließend auf true (oder zurück auf
+    // false) setzen.
+    // ---------------------------------------------------------
+    match /benutzer/{userId} {
+      allow read: if request.auth != null && (request.auth.uid == userId || istAdmin());
+
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasAll(['email', 'freigegeben'])
+        && request.resource.data.freigegeben == false
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.email.lower().matches('.*@eisenbahnmuseum-neustadt\\.de$');
+
+      allow update: if istAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['freigegeben', 'aktualisiert']);
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Admin-Kennzeichnung: bewusst nur manuell über die Firebase-Konsole
+    // vergeben, damit sich niemand selbst zum Admin machen kann.
+    // ---------------------------------------------------------
+    match /admins/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Wagen-Katalog: von Admins im Admin-Bereich gepflegt (Name,
+    // Sitzplätze, Bild als komprimiertes Base64-Data-URI). Lesen dürfen
+    // alle angemeldeten Konten, da die Wagen-Auswahl beim Anlegen einer
+    // Fahrt angezeigt wird.
+    // ---------------------------------------------------------
+    match /wagen/{wagenId} {
+      allow read: if request.auth != null;
+
+      allow create: if istAdmin()
+        && request.resource.data.keys().hasAll(['name', 'sitzplaetze', 'bild', 'pufferAnwenden'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.sitzplaetze is int
+        && request.resource.data.sitzplaetze > 0
+        && request.resource.data.pufferAnwenden is bool;
+
+      allow update: if istAdmin();
+      allow delete: if istAdmin();
+    }
+
+    // Globale App-Einstellungen. EIN Collection für beide Apps:
+    // - Dokument "global"  -> Sitzplatz-Puffer der Fahrgastzählapp
+    // - Dokumente "preise-neustadt" / "preise-lambrecht" / "preise-elmstein"
+    //   -> je Standort eigene Ticketpreise der Kassenapp
+    // Beide Dokumente werden ausschließlich von Admins im Admin-Bereich
+    // gepflegt; alle angemeldeten Konten dürfen lesen.
+    // ---------------------------------------------------------
+    match /einstellungen/{einstellungId} {
+      allow read: if request.auth != null;
+
+      allow create, update: if istAdmin()
+        && (
+          (einstellungId == 'global'
+            && request.resource.data.sitzplatzReservePct is int
+            && request.resource.data.sitzplatzReservePct >= 0
+            && request.resource.data.sitzplatzReservePct <= 99
+            && request.resource.data.neustadtReserveFuerLambrecht is int
+            && request.resource.data.neustadtReserveFuerLambrecht >= 0)
+          || einstellungId != 'global'
+        );
+
+      allow delete: if false;
+    }
+
+    // ===========================================================
+    // Fahrgastzählapp (unverändert aus der bestehenden Datei –
+    // NICHT durch die ältere, rollenlose Kassenapp-Fassung ersetzen)
+    // ===========================================================
+
+    // Eine Fahrt = ein Zug an einem Fahrtag (Dokument-ID: "YYYY-MM-DD_zug"),
+    // gemeinsam gezählt für Neustadt UND Lambrecht (derselbe Zug, dieselben
+    // Sitzplätze). Der Standort ist stattdessen eine Eigenschaft jeder
+    // einzelnen Zählung (siehe "ereignisse" unten).
+    match /fahrten/{fahrtId} {
+      // Lesen dürfen beide Rollen (Betrachter braucht das für die Sitzplatzanzeige)
+      allow read: if request.auth != null;
+
+      allow create: if istBearbeiter()
+        && request.resource.data.keys().hasAll(
+             ['fahrtag', 'zug', 'sitzplaetze', 'einzelperson', 'familien', 'gruppen'])
+        && request.resource.data.sitzplaetze is int
+        && request.resource.data.sitzplaetze > 0
+        && request.resource.data.zug in ['d3', 'd4', 'd5', 'd6', 'sonderzug']
+        && !istDatumArchiviert(request.resource.data.fahrtag);
+
+      // Zählstände werden per increment()/updateDoc laufend aktualisiert –
+      // nicht mehr möglich, sobald der Fahrtag als archiviert gilt.
+      allow update: if istBearbeiter() && !istDatumArchiviert(resource.data.fahrtag);
+
+      // Löschen (inkl. Aktivitätsprotokoll) ebenfalls nur vor der Archivierung
+      allow delete: if istBearbeiter() && !istDatumArchiviert(resource.data.fahrtag);
+
+      // Live-Aktivitätsprotokoll je Fahrt
+      match /ereignisse/{eventId} {
+        allow read: if request.auth != null;
+
+        allow create: if istBearbeiter()
+          && !istFahrtArchiviert(fahrtId)
+          && request.resource.data.keys().hasAll(['kategorie', 'anzahl', 'kasse'])
+          && request.resource.data.kategorie in ['einzelperson', 'familien', 'gruppen', 'erwachsene', 'kinder'];
+
+        // Löschen wird für "Rückgängig" und "Zurücksetzen" benötigt
+        allow delete: if istBearbeiter() && !istFahrtArchiviert(fahrtId);
+        allow update: if false;
+      }
+
+      // Vorreservierte Gruppen (Name + Personenzahl). Werden beim Bestätigen
+      // gelöscht und gleichzeitig als normale Gruppen-Zählung verbucht.
+      match /reservierungen/{resId} {
+        allow read: if request.auth != null;
+
+        allow create: if istBearbeiter()
+          && !istFahrtArchiviert(fahrtId)
+          && request.resource.data.keys().hasAll(['name', 'anzahl'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.anzahl is int
+          && request.resource.data.anzahl > 0;
+
+        // Bestätigen/Entfernen läuft über Löschen (+ ggf. separate Zählung)
+        allow delete: if istBearbeiter() && !istFahrtArchiviert(fahrtId);
+        // Bearbeiten (Name / abweichende Personenzahl / Aufteilung)
+        allow update: if istBearbeiter()
+          && !istFahrtArchiviert(fahrtId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'anzahl', 'erwachsene', 'kinder', 'art', 'tickets'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.anzahl is int
+          && request.resource.data.anzahl > 0;
+      }
+    }
+
+    // ===========================================================
+    // Kassenapp – vier neue Collections (kassenbuch, berichte,
+    // verkaeufe, einstellungen/preise – Letztere siehe oben), an
+    // dieselben Rollen- und Archivierungsregeln wie "fahrten"
+    // angeglichen (statt nur request.auth != null wie im
+    // ursprünglichen Kassenapp-Entwurf). "fahrten" selbst legt die
+    // Kassenapp nie an, sondern liest nur und erhöht per increment()
+    // die Zählfelder – dafür gelten unverändert die Regeln oben.
+    // ===========================================================
+
+    // Kassenbuch je Fahrtag (Dokument-ID = Fahrtag, z. B. "2026-09-01"),
+    // gemeinsam für alle Kassen an diesem Tag
+    match /kassenbuch/{kassenId} {
+      allow read: if request.auth != null;
+
+      allow create: if istBearbeiter() && !istKassenDatumArchiviert(kassenId);
+
+      // Der Kassenschnitt-Zeitpunkt darf nur nach vorn wandern, nie zurück/gelöscht werden
+      allow update: if istBearbeiter() && !istKassenDatumArchiviert(kassenId)
+        && (!('schnittBis' in resource.data)
+            || ('schnittBis' in request.resource.data
+                && request.resource.data.schnittBis >= resource.data.schnittBis));
+
+      allow delete: if false;
+
+      // Einzelne Ein-/Auszahlungen. Storno geschieht per Update (nur die drei
+      // storniert*-Felder dürfen geändert werden) statt Löschen, damit die
+      // Buchung als nachvollziehbarer Beleg sichtbar bleibt.
+      match /buchungen/{buchungId} {
+        allow read: if request.auth != null;
+
+        allow create: if istBearbeiter()
+          && !istKassenDatumArchiviert(kassenId)
+          && request.resource.data.keys().hasAll(['typ', 'betrag', 'kasse', 'uid'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.typ in ['einzahlung', 'auszahlung', 'kartenzahlung']
+          && request.resource.data.betrag is int
+          && request.resource.data.betrag >= 0;
+
+        // Storno: Admins alles, normale Nutzer nur eigene Buchungen; Buchungen vor
+        // einem Kassenschnitt sind festgeschrieben.
+        allow update: if istBearbeiter()
+          && !istKassenDatumArchiviert(kassenId)
+          && (istAdmin() || resource.data.get('uid', '') == request.auth.uid)
+          && (schnittBis(kassenId) == null || resource.data.zeit > schnittBis(kassenId))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['storniert', 'storniertZeit', 'storniertVon']);
+
+        allow delete: if false;
+      }
+    }
+
+    // Verkaufsberichte je Fahrtag (Dokument-ID = Fahrtag), gemeinsam für alle Kassen
+    match /berichte/{berichtId} {
+      allow read: if request.auth != null;
+
+      allow create, update: if istBearbeiter() && !istKassenDatumArchiviert(berichtId);
+
+      allow delete: if false;
+    }
+
+    // Einzelne Verkäufe (Kassenbon-Positionen) je Fahrtag, gemeinsam für alle
+    // Kassen – Grundlage für den automatischen Vorschlag im Verkaufsbericht
+    match /verkaeufe/{verkaufId} {
+      allow read: if request.auth != null;
+
+      match /eintraege/{eintragId} {
+        allow read: if request.auth != null;
+
+        allow create: if istBearbeiter()
+          && !istKassenDatumArchiviert(verkaufId)
+          && request.resource.data.keys().hasAll(['ticket', 'anzahl', 'summe', 'kasse'])
+          && request.resource.data.anzahl is int
+          && request.resource.data.anzahl > 0;
+
+        allow update: if false;
+
+        // Löschen wird für "Rückgängig" benötigt
+        allow delete: if istBearbeiter() && !istKassenDatumArchiviert(verkaufId);
+      }
+    }
+
+    // Im Verkauf eingelöste Gutscheine je Fahrtag, gemeinsam für alle Kassen –
+    // Grundlage für die automatische Gutschein-Anzahl im Verkaufsbericht
+    match /gutscheine/{gutscheinId} {
+      allow read: if request.auth != null;
+
+      match /eintraege/{eintragId} {
+        allow read: if request.auth != null;
+
+        allow create: if istBearbeiter()
+          && !istKassenDatumArchiviert(gutscheinId)
+          && request.resource.data.keys().hasAll(['typ', 'anzahl', 'wert', 'kasse'])
+          && request.resource.data.typ in ['familie', 'einzelperson']
+          && request.resource.data.anzahl is int
+          && request.resource.data.anzahl > 0;
+
+        allow update: if false;
+        allow delete: if istBearbeiter() && !istKassenDatumArchiviert(gutscheinId);
+      }
+    }
+
+    // ===========================================================
+    // Revisionssicherheit: Änderungsprotokoll, Kassenschnitte und
+    // Tagesabschlüsse. Alle drei sind "append-only" – nach dem Anlegen
+    // weder änderbar noch löschbar (auch nicht für Admins).
+    // ===========================================================
+    match /aenderungslog/{logId} {
+      allow read: if request.auth != null;
+      allow create: if istBearbeiter()
+        && request.resource.data.keys().hasAll(['aktion', 'uid', 'kasse', 'fahrtag', 'standort'])
+        && request.resource.data.uid == request.auth.uid
+        && (request.resource.data.aktion != 'korrektur' || istAdmin());
+      allow update, delete: if false;
+    }
+
+    match /kassenschnitte/{docId}/schnitte/{schnittId} {
+      allow read: if request.auth != null;
+      allow create: if istBearbeiter() && !istKassenDatumArchiviert(docId)
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Unveränderlicher Tagesabschluss ("Nachtsprung"): Schnappschuss des
+    // abgelaufenen Tages mit Prüfsumme. Darf erst nach Tagesende angelegt werden.
+    match /tagesabschluesse/{docId} {
+      allow read: if request.auth != null;
+      allow create: if istBearbeiter() && istKassenDatumArchiviert(docId)
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // ===========================================================
+    // Dienstplanung (Kassen-/Verkaufsdienst). Alle Collections sind flach,
+    // damit die App sie mit einfachen Abfragen laden kann.
+    // - mitarbeiter/{uid}: Anzeigename je Konto (jeder pflegt nur seinen eigenen)
+    // - dienstplan/{Fahrtag_Standort}: Sollbesetzung/Notiz je Tag (nur Admins)
+    // - dienste/{id}: eingeplante Person (Admins planen; Tauschfunktion siehe unten)
+    // - verfuegbarkeit/{Fahrtag_Standort_uid}: Wunsch/Verfügbarkeit je Person
+    // Vergangene Tage sind gesperrt (gleiche Regel wie das Kassenbuch).
+    // ===========================================================
+    match /mitarbeiter/{userId} {
+      allow read: if istBearbeiter();
+      allow create, update: if istBearbeiter()
+        && (request.auth.uid == userId || istAdmin())
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 60;
+      allow delete: if istAdmin();
+    }
+
+    match /dienstplan/{planId} {
+      allow read: if istBearbeiter();
+      allow create, update: if istAdmin()
+        && !istKassenDatumArchiviert(planId)
+        && request.resource.data.bedarf is int
+        && request.resource.data.bedarf >= 0
+        && request.resource.data.bedarf <= 30;
+      allow delete: if istAdmin();
+    }
+
+    match /dienste/{dienstId} {
+      allow read: if istBearbeiter();
+
+      allow create: if !istKassenDatumArchiviert(request.resource.data.fahrtag)
+        && request.resource.data.keys().hasAll(['fahrtag', 'standort', 'uid', 'name'])
+        && (
+          istAdmin()
+          // Wer sich als "kann" meldet, wird automatisch (nur für sich selbst) eingeplant
+          || (istBearbeiter()
+              && request.resource.data.uid == request.auth.uid
+              && request.resource.data.get('auto', false) == true
+              && dienstId == 'auto_' + request.resource.data.fahrtag + '_' + request.resource.data.standort + '_' + request.auth.uid)
+        );
+
+      // Admins dürfen alles ändern. Die eingeplante Person darf nur
+      // "Vertretung gesucht" setzen/zurücknehmen. Eine andere Person darf einen
+      // Dienst mit offener Vertretungssuche für sich übernehmen.
+      allow update: if istBearbeiter()
+        && !istKassenDatumArchiviert(resource.data.fahrtag)
+        && (
+          istAdmin()
+          || (resource.data.uid == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['vertretungGesucht']))
+          || (resource.data.get('vertretungGesucht', false) == true
+              && request.resource.data.uid == request.auth.uid
+              && request.resource.data.vertretungGesucht == false
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'name', 'vertretungGesucht', 'uebernommenVon']))
+        );
+
+      allow delete: if !istKassenDatumArchiviert(resource.data.fahrtag)
+        && (istAdmin() || (istBearbeiter() && resource.data.uid == request.auth.uid && resource.data.get('auto', false) == true));
+    }
+
+    match /dienstzeiten/{zId} {
+      allow read: if istBearbeiter();
+      allow write: if istAdmin();
+    }
+
+    match /verfuegbarkeit/{vId} {
+      allow read: if istBearbeiter();
+      allow create, update: if istBearbeiter()
+        && (request.resource.data.uid == request.auth.uid || istAdmin())
+        && !istKassenDatumArchiviert(request.resource.data.fahrtag)
+        && request.resource.data.status in ['kann', 'vielleicht', 'kannnicht'];
+      allow delete: if istBearbeiter()
+        && (resource.data.uid == request.auth.uid || istAdmin())
+        && !istKassenDatumArchiviert(resource.data.fahrtag);
+    }
+
+    // ===========================================================
+    // Push-Benachrichtigungen (Dienstplan-App)
+    // - pushTokens/{uid}: Geräte-Tokens je Nutzer (jeder nur sein eigenes Dokument)
+    // - pushAuftraege/{id}: Warteschlange für Admin-Nachrichten; das Versenden und
+    //   Abhaken übernimmt das GitHub-Actions-Skript (Admin-SDK, umgeht diese Regeln)
+    // - pushLog/*: nur für das Skript, kein Zugriff aus der App
+    // ===========================================================
+    match /pushTokens/{userId} {
+      allow read, delete: if istBearbeiter() && request.auth.uid == userId;
+      allow create, update: if istBearbeiter()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['tokens', 'name', 'email', 'aktualisiert'])
+        && request.resource.data.tokens is list
+        && request.resource.data.tokens.size() <= 10;
+    }
+
+    match /pushAuftraege/{auftragId} {
+      allow read: if istAdmin();
+      allow create: if istAdmin()
+        && request.resource.data.keys().hasOnly(['titel', 'text', 'status', 'erstelltVon', 'erstellt'])
+        && request.resource.data.status == 'offen'
+        && request.resource.data.titel is string && request.resource.data.titel.size() > 0 && request.resource.data.titel.size() <= 60
+        && request.resource.data.text is string && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 200;
+      allow update, delete: if false;
+    }
+  }
+}

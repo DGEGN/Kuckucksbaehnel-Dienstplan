@@ -1,0 +1,12 @@
+{
+  "name": "Dienstplan · Kuckucks-Bähnel",
+  "short_name": "Dienstplan",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#263c2b",
+  "theme_color": "#263c2b",
+  "icons": [
+    { "src": "assets/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

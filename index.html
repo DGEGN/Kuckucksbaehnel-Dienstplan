@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover" />
+<title>Dienstplan · Kuckucks-Bähnel</title>
+<link rel="icon" type="image/png" href="assets/logo.png">
+<link rel="apple-touch-icon" href="assets/logo.png">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#263c2b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Dienstplan">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Special+Elite&family=IBM+Plex+Mono:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ===================== ANMELDEN / REGISTRIEREN ===================== -->
+<div id="login" class="setup">
+  <div class="setup-card">
+    <img class="setup-logo" src="assets/logo.png" alt="Kuckucks-Bähnel Logo" onerror="this.style.display='none'">
+    <h1>Dienstplan</h1>
+    <p class="setup-sub">Kuckucks-Bähnel</p>
+
+    <div class="toggle-group" id="loginModusGroup">
+      <button type="button" class="toggle-btn active" data-modus="login">Anmelden</button>
+      <button type="button" class="toggle-btn" data-modus="registrieren">Neues Konto</button>
+    </div>
+
+    <div class="field hidden" id="regNameField">
+      <label for="regName">Dein Name</label>
+      <input type="text" id="regName" maxlength="60" placeholder="Vor- und Nachname" autocomplete="name">
+    </div>
+    <div class="field">
+      <label for="loginEmail">Museums-E-Mail</label>
+      <input type="email" id="loginEmail" placeholder="name@eisenbahnmuseum-neustadt.de" autocomplete="username">
+    </div>
+    <div class="field">
+      <label for="loginPassword">Passwort</label>
+      <input type="password" id="loginPassword" autocomplete="current-password">
+    </div>
+    <div class="field hidden" id="regPasswort2Field">
+      <label for="regPasswort2">Passwort wiederholen</label>
+      <input type="password" id="regPasswort2" autocomplete="new-password">
+    </div>
+
+    <button id="loginBtn" class="btn btn-brass btn-block">Anmelden</button>
+    <p id="loginError" class="setup-error"></p>
+    <p id="loginHint" class="rg-hint"></p>
+    <button type="button" id="loginReset" class="link-btn">Passwort vergessen?</button>
+  </div>
+</div>
+
+<!-- ===================== WARTE AUF FREIGABE ===================== -->
+<div id="warteFreigabe" class="setup hidden">
+  <div class="setup-card">
+    <img class="setup-logo" src="assets/logo.png" alt="Kuckucks-Bähnel Logo" onerror="this.style.display='none'">
+    <h1>Warte auf Freigabe</h1>
+    <p class="rg-hint">Dein Konto (<span id="warteFreigabeEmail"></span>) ist angelegt, aber noch nicht von einem Admin freigeschaltet. Sobald das erledigt ist, tippe auf „Erneut prüfen“.</p>
+    <button id="warteFreigabePruefen" class="btn btn-brass btn-block">Erneut prüfen</button>
+    <button id="warteFreigabeAbmelden" class="btn btn-ghost btn-block">Abmelden</button>
+  </div>
+</div>
+
+<!-- ===================== HAUPT-APP ===================== -->
+<div id="app" class="app hidden">
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-emblem" src="assets/logo.png" alt="Kuckucks-Bähnel" onerror="this.style.display='none'">
+      <div>
+        <h1>Dienstplan</h1>
+        <span class="brand-sub">Kuckucks-Bähnel</span>
+      </div>
+    </div>
+    <div class="topbar-meta">
+      <button id="logoutBtn" class="link-btn">Abmelden</button>
+    </div>
+    <span id="connStatus" class="conn-status conn-connecting">verbinde…</span>
+  </header>
+
+  <nav class="tabbar" id="tabbar" aria-label="Bereiche">
+    <button class="tab-btn active" data-tab="dienstplan">Dienstplan</button>
+    <button class="tab-btn" data-tab="mitteilungen">🔔 Mitteilungen</button>
+    <button class="tab-btn hidden" id="tabAdmin" data-tab="admin">Admin <span id="tabAdminBadge" class="vtab-badge hidden">0</span></button>
+  </nav>
+
+  <main class="main" id="main">
+
+    <!-- ================= TAB: DIENSTPLAN ================= -->
+    <section class="tab-panel active" id="tab-dienstplan">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Dienstplan Kasse</h2>
+          <span class="panel-sub">Kassen-/Verkaufsdienst je Fahrtag und Standort</span>
+        </div>
+
+        <div class="dp-name-row">
+          <label for="dpName">Mein Name im Dienstplan</label>
+          <div class="kb-anfangsbestand-row">
+            <input type="text" id="dpName" maxlength="60" placeholder="Vor- und Nachname">
+            <button class="btn btn-ghost btn-small" id="dpNameSpeichern">Speichern</button>
+          </div>
+        </div>
+
+        <div class="toggle-group toggle-group-3" id="dpStandortGroup">
+          <button type="button" class="toggle-btn" data-standort="neustadt">Neustadt</button>
+          <button type="button" class="toggle-btn" data-standort="lambrecht">Lambrecht</button>
+          <button type="button" class="toggle-btn" data-standort="elmstein">Elmstein</button>
+        </div>
+        <div id="dpWarnung" class="dp-warnung hidden"></div>
+        <div id="dpKalender" class="dp-kal"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Meine Dienste</h2><span class="panel-sub">alle Standorte, kommende Fahrtage</span></div>
+        <ul class="dp-liste" id="dpMeine"><li class="activity-empty">Noch keine Dienste.</li></ul>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Vertretung gesucht</h2><span class="panel-sub">Dienste, die jemand abgeben möchte</span></div>
+        <ul class="dp-liste" id="dpVertretung"><li class="activity-empty">Aktuell sucht niemand eine Vertretung.</li></ul>
+      </div>
+
+      <div id="dpTage"></div>
+    </section>
+
+    <!-- ================= TAB: MITTEILUNGEN ================= -->
+    <section class="tab-panel" id="tab-mitteilungen">
+      <div class="panel">
+        <div class="panel-head"><h2>🔔 Benachrichtigungen</h2><span class="panel-sub">für dieses Gerät</span></div>
+        <p class="rg-hint">Du bekommst eine Nachricht aufs Handy, wenn eine Woche vor einem Fahrtag noch Dienste unbesetzt sind. Auch Admins können dir Nachrichten schicken.</p>
+        <p id="pushStatus" class="push-status">Prüfe…</p>
+        <button type="button" id="pushToggleBtn" class="btn btn-brass btn-block">🔔 Benachrichtigungen einschalten</button>
+        <p class="rg-hint">Tipp: Auf jedem Gerät, das Nachrichten bekommen soll, einmal einschalten. Auf dem iPhone muss die App dafür zum Home-Bildschirm hinzugefügt sein.</p>
+      </div>
+    </section>
+
+    <!-- ================= TAB: ADMIN ================= -->
+    <section class="tab-panel" id="tab-admin">
+      <div class="panel">
+        <div class="panel-head"><h2>Neue Nutzer freischalten</h2><span class="panel-sub">Registrierungen warten auf dich</span></div>
+        <ul class="dp-liste" id="freigabenListe"><li class="activity-empty">Keine offenen Anfragen.</li></ul>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Nachricht an alle senden</h2><span class="panel-sub">Push auf alle aktivierten Geräte</span></div>
+        <div class="field"><label for="pushTitel">Titel</label><input type="text" id="pushTitel" maxlength="60" placeholder="z. B. Dienst am Samstag frei"></div>
+        <div class="field"><label for="pushText">Text</label><input type="text" id="pushText" maxlength="200" placeholder="z. B. Wer kann am Samstag in Elmstein aushelfen?"></div>
+        <button type="button" class="btn btn-brass btn-block" data-admin="push-senden">Nachricht senden</button>
+        <button type="button" class="btn btn-ghost btn-block" data-admin="push-offene">Offene Dienste (nächste 14 Tage) melden</button>
+        <p class="rg-hint">Nachrichten werden alle paar Minuten versendet, nicht sofort. Die automatische Erinnerung 7 Tage vor dem Fahrtag läuft täglich von allein.</p>
+        <ul class="dp-liste" id="pushVerlauf"><li class="activity-empty">Noch nichts gesendet.</li></ul>
+      </div>
+
+      <div id="dpZeiten"></div>
+    </section>
+  </main>
+
+  <p class="rg-hint app-version" id="appVersion"></p>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+  (function () {
+    var box = null;
+    function zeigeFehler(text) {
+      if (!box) {
+        box = document.createElement('div');
+        box.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#a83a2c;color:#fff;font-family:monospace;font-size:12px;padding:10px 14px;max-height:40vh;overflow:auto;white-space:pre-wrap;box-shadow:0 4px 10px rgba(0,0,0,.4);';
+        document.body.appendChild(box);
+      }
+      var line = document.createElement('div');
+      line.style.marginBottom = '6px';
+      line.textContent = text;
+      box.appendChild(line);
+    }
+    window.addEventListener('error', function (e) { zeigeFehler('Skriptfehler: ' + e.message + ' (' + (e.filename || '?') + ':' + e.lineno + ':' + e.colno + ')'); });
+    window.addEventListener('unhandledrejection', function (e) { zeigeFehler('Unbehandelter Fehler: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason))); });
+  })();
+</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -22,15 +22,17 @@ import {
 // (Auch in firebase-messaging-sw.js eintragen!)
 // ---------------------------------------------------------
 const firebaseConfig = {
-  apiKey: "DEIN_API_KEY",
-  authDomain: "DEIN_PROJEKT.firebaseapp.com",
-  projectId: "DEIN_PROJEKT",
-  storageBucket: "DEIN_PROJEKT.appspot.com",
-  messagingSenderId: "DEINE_SENDER_ID",
-  appId: "DEINE_APP_ID"
+  apiKey: "AIzaSyCpfHTMh8zx2hmcxjF-ayIjW0lFtJcBtSM",
+  authDomain: "kuckuck-fahrkarten.firebaseapp.com",
+  databaseURL: "https://kuckuck-fahrkarten-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "kuckuck-fahrkarten",
+  storageBucket: "kuckuck-fahrkarten.firebasestorage.app",
+  messagingSenderId: "732559401683",
+  appId: "1:732559401683:web:dbfb8ef56c85c73de46a26"
 };
+
 // TODO: Firebase-Konsole -> Projekteinstellungen -> Cloud Messaging -> Web-Push-Zertifikate -> Schlüsselpaar erzeugen
-const VAPID_KEY = "DEIN_VAPID_SCHLUESSEL";
+const VAPID_KEY = "BHReUL3fgDIVIp-V0RJ9JOt9_x41hspedBS2chjqB1gugk5wD4YdYgVMl15_W5ZvDc4VJrkfSaNac-g3aQI5ap4";
 
 const APP_VERSION = "2026-12-17-v1";
 const MUSEUMS_MAIL = /@eisenbahnmuseum-neustadt\.de$/i;

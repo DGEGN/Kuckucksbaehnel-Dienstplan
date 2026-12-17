@@ -71,7 +71,12 @@ async function main() {
       const antwort = await fcm.sendEachForMulticast({
         tokens: teil.map((z) => z.token),
         notification: { title: titel, body: text },
-        webpush: { fcmOptions: { link: APP_URL }, notification: { icon: APP_URL + "assets/logo.png" } }
+        webpush: {
+          headers: { Urgency: "high", TTL: "86400" },
+          fcmOptions: { link: APP_URL },
+          // eindeutiges Tag: jede Nachricht bleibt einzeln stehen und ersetzt keine andere
+          notification: { icon: APP_URL + "assets/logo.png", tag: "dp-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8), renotify: true }
+        }
       });
       gesendet += antwort.successCount;
       // ungültige Geräte (App gelöscht, Erlaubnis entzogen) aufräumen
@@ -83,6 +88,8 @@ async function main() {
         }
       }
     }
+    // kurze Pause, damit mehrere Nachrichten hintereinander nicht untergehen
+    await new Promise((r) => setTimeout(r, 4000));
     return gesendet;
   }
 

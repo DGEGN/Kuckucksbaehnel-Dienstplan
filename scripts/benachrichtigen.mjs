@@ -49,8 +49,10 @@ async function main() {
   const fcm = admin.messaging();
 
   // ---------- Empfänger: Geräte aller freigegebenen Nutzer ----------
-  async function empfaenger({ nurUid, ohneUid } = {}) {
-    const frei = new Set((await db.collection("benutzer").where("freigegeben", "==", true).get()).docs.map((d) => d.id));
+  async function empfaenger({ nurUid, ohneUid, nurAdmins } = {}) {
+    const frei = nurAdmins
+      ? new Set((await db.collection("admins").get()).docs.map((d) => d.id))
+      : new Set((await db.collection("benutzer").where("freigegeben", "==", true).get()).docs.map((d) => d.id));
     const liste = [];
     (await db.collection("pushTokens").get()).docs.forEach((d) => {
       if (!frei.has(d.id)) return;
@@ -91,6 +93,21 @@ async function main() {
     const anzahl = await senden(String(a.titel || "Dienstplan"), String(a.text || ""));
     await d.ref.update({ status: "gesendet", anzahl, gesendet: admin.firestore.FieldValue.serverTimestamp() });
     console.log(`Admin-Nachricht „${a.titel}“ an ${anzahl} Gerät(e) gesendet.`);
+  }
+
+  // ---------- 1b) Neue Registrierungen -> nur an Admins ----------
+  const wartend = (await db.collection("benutzer").where("freigegeben", "==", false).get()).docs;
+  for (const d of wartend) {
+    const markerRef = db.collection("pushLog").doc("neuernutzer_" + d.id);
+    if ((await markerRef.get()).exists) continue;
+    const x = d.data();
+    const anzahl = await senden(
+      "Neue Registrierung im Dienstplan",
+      `${x.name || x.email || "Jemand"} wartet auf Freigabe. Im Reiter „Admin“ freischalten.`,
+      { nurAdmins: true }
+    );
+    await markerRef.set({ email: x.email || "", anzahl, zeit: admin.firestore.FieldValue.serverTimestamp() });
+    console.log(`Neue Registrierung gemeldet (${anzahl} Admin-Gerät(e)): ${x.email}`);
   }
 
   const heute = berlin();

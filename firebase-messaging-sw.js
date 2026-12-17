@@ -16,3 +16,5 @@ firebase.initializeApp({
 });
 
 firebase.messaging();
+// Nötig, damit Chrome die Seite als installierbare App anbietet (tut sonst nichts).
+self.addEventListener("fetch", () => {});

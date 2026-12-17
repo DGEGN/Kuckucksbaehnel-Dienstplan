@@ -69,6 +69,6 @@ if (ziel && !document.getElementById("kalenderBox")) {
   box.innerHTML = `<h2>📆 Dienste im Handy-Kalender</h2>
     <p class="rg-hint">Speichert deine kommenden Dienste als Kalenderdatei (mit Standort und Zeit). Nach Änderungen im Dienstplan die Datei einfach erneut erstellen und öffnen.</p>
     <button type="button" class="btn btn-brass btn-block" id="kalenderBtn">Meine Dienste exportieren (.ics)</button>`;
-  ziel.appendChild(box);
+  ziel.insertBefore(box, document.getElementById("installBox"));
   box.querySelector("#kalenderBtn").addEventListener("click", () => exportieren().catch((e) => meldung("Fehler: " + e.message)));
 }

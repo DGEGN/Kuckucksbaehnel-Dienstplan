@@ -2,7 +2,7 @@
 // 1) Admin-Nachrichten aus der Warteschlange (pushAuftraege) versenden
 // 2) Vertretungssuche: sobald jemand Ersatz sucht, geht eine Nachricht an alle anderen
 // 3) Einmal täglich (8–20 Uhr): Fahrtage in 7 und in 2 Tagen prüfen und bei unbesetzten Diensten erinnern
-// 4) Einmal täglich: jede eingeplante Person erinnert sich am Vortag an ihren Dienst
+// 4) Einmal täglich: jede eingeplante Person wird 7 Tage vorher und am Vortag an ihren Dienst erinnert
 import admin from "firebase-admin";
 
 const ERINNERUNGEN = [                  // Erinnerungen an unbesetzte Dienste: Tage vor dem Fahrtag
@@ -30,6 +30,23 @@ const WOCHENTAG = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 export function kurzDatum(iso) {
   const [y, m, d] = iso.split("-").map(Number);
   return `${WOCHENTAG[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${String(d).padStart(2, "0")}.${String(m).padStart(2, "0")}.`;
+}
+
+// Standard-Bedarf je Standort aus den Fahrten des Tages (wie in der App, wenn kein Bedarf eingestellt ist):
+// - Elmstein: derzeit kein Personal (Touristinfo übernimmt)
+// - Lambrecht (Regelzüge): eine Person je Zug mit Verkauf (D3, D5)
+// - Sonderzug: nur dort Bedarf, wo er laut "standorte" hält
+const BEDARF_OHNE_PERSONAL = ["elmstein"];
+const BEDARF_LAMBRECHT_ZUEGE = ["d3", "d5"];
+export function berechneStandardBedarf(standort, fahrten, standard = STANDARD_BEDARF) {
+  if (BEDARF_OHNE_PERSONAL.includes(standort)) return 0;
+  if (!fahrten.length) return standard;
+  const sonderHier = fahrten.some((f) => f.zug === "sonderzug" && (!Array.isArray(f.standorte) || f.standorte.includes(standort)));
+  const regel = fahrten.filter((f) => f.zug !== "sonderzug");
+  if (standort === "lambrecht") {
+    return regel.filter((f) => BEDARF_LAMBRECHT_ZUEGE.includes(f.zug)).length + (sonderHier ? standard : 0);
+  }
+  return (regel.length || sonderHier) ? standard : 0;
 }
 
 // Reine Rechenfunktion (ohne Datenbank, gut prüfbar):
@@ -156,7 +173,8 @@ async function main() {
       const bedarf = {}, ist = {};
       for (const st of Object.keys(STANDORTE)) {
         const plan = await db.collection("dienstplan").doc(`${ziel}_${st}`).get();
-        if (plan.exists) bedarf[st] = plan.data().bedarf;
+        if (plan.exists && Number.isInteger(plan.data().bedarf)) bedarf[st] = plan.data().bedarf;
+        else bedarf[st] = berechneStandardBedarf(st, fahrten);
         ist[st] = (await db.collection("dienste").where("fahrtag", "==", ziel).where("standort", "==", st).get()).size;
       }
       const luecken = fehlende(bedarf, ist);
@@ -178,22 +196,28 @@ async function main() {
     await logRef.set({ zielTag: ziel, gesendet: !!nachricht, anzahl, zeit: admin.firestore.FieldValue.serverTimestamp() });
   }
 
-  // ---------- 4) Persönliche Erinnerung am Vortag ----------
-  const morgen = tagPlus(heute.tag, 1);
-  const dienste = (await db.collection("dienste").where("fahrtag", "==", morgen).get()).docs;
-  for (const d of dienste) {
-    const x = d.data();
-    if (!x.uid) continue;
-    const ref = db.collection("pushLog").doc(`dienst_${d.id}_${morgen}`);
-    if ((await ref.get()).exists) continue;
-    const zeit = zeitText(x);
-    const anzahl = await senden(
-      "Morgen ist dein Dienst",
-      `${kurzDatum(morgen)}: Dienst in ${STANDORTE[x.standort] || x.standort}${zeit ? ", " + zeit : ""}.${x.vertretungGesucht ? " (Vertretung wird gesucht)" : ""}`,
-      { nurUid: x.uid }
-    );
-    await ref.set({ uid: x.uid, anzahl, zeit: admin.firestore.FieldValue.serverTimestamp() });
-    console.log(`Persönliche Erinnerung an ${x.name || x.uid} (${anzahl} Gerät(e)).`);
+  // ---------- 4) Persönliche Erinnerungen: 7 Tage vorher und am Vortag ----------
+  const PERSOENLICH = [
+    { tage: 7, key: "dienst7", titel: "In einer Woche ist dein Dienst" },
+    { tage: 1, key: "dienst", titel: "Morgen ist dein Dienst" }
+  ];
+  for (const pe of PERSOENLICH) {
+    const tag = tagPlus(heute.tag, pe.tage);
+    const dienste = (await db.collection("dienste").where("fahrtag", "==", tag).get()).docs;
+    for (const d of dienste) {
+      const x = d.data();
+      if (!x.uid) continue;
+      const ref = db.collection("pushLog").doc(`${pe.key}_${d.id}_${tag}`);
+      if ((await ref.get()).exists) continue;
+      const zeit = zeitText(x);
+      const anzahl = await senden(
+        pe.titel,
+        `${kurzDatum(tag)}: Dienst in ${STANDORTE[x.standort] || x.standort}${zeit ? ", " + zeit : ""}.${x.vertretungGesucht ? " (Vertretung wird gesucht)" : ""}`,
+        { nurUid: x.uid }
+      );
+      await ref.set({ uid: x.uid, anzahl, zeit: admin.firestore.FieldValue.serverTimestamp() });
+      console.log(`Persönliche Erinnerung (${pe.tage} Tage) an ${x.name || x.uid} (${anzahl} Gerät(e)).`);
+    }
   }
 }
 

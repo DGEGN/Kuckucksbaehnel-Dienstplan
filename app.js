@@ -288,7 +288,6 @@ const DP_ARTEN = {
   nikolaus: { name: "Nikolausfahrt", kurz: "N" },
   sonder: { name: "Sonderfahrt / Freitext", kurz: "S" }
 };
-let dpZugWert = null;   // im Admin-Feld gewählter Zug
 let dpSonderOrte = ['neustadt', 'lambrecht', 'elmstein']; // Sonderzug: an welchen Standorten wird kassiert
 let dpArtWert = null;   // im Admin-Feld gewählte Art (bleibt beim Neuzeichnen erhalten)
 let dpTextWert = null;  // im Admin-Feld eingegebener Freitext (null = noch nicht bearbeitet)
@@ -490,14 +489,11 @@ function renderDpTag(tag, heute) {
       </select>
       <input type="text" id="dpTextWahl" class="dp-text-input ${artSel === "sonder" ? "" : "hidden"}" maxlength="40" placeholder="Freitext, z. B. Sommerfest-Sonderzug" value="${escapeHtml(textSel)}" aria-label="Freitext zur Fahrt">
       ${fahrten.length ? `<button type="button" class="btn btn-ghost btn-small" data-dp="art-setzen" data-tag="${tag}">Art/Text übernehmen</button>` : ""}
-      <select id="dpZugWahl" aria-label="Zug">
-        ${Object.entries(DP_ZUG_NAME).map(([k, v]) => `<option value="${k}" ${k === dpZugWert ? "selected" : ""}>${v}</option>`).join("")}
-      </select>
-      <div id="dpSonderOrteBox" class="dp-sonderorte ${dpZugWert === "sonderzug" ? "" : "hidden"}">
+      <div id="dpSonderOrteBox" class="dp-sonderorte ${artSel === "regel" ? "hidden" : ""}">
         <span class="rg-hint">Sonderzug: Wo wird kassiert?</span>
         ${Object.entries(STANDORT_LABEL).map(([k, v]) => `<label class="check-row"><input type="checkbox" data-sonderort="${k}" ${dpSonderOrte.includes(k) ? "checked" : ""}> ${v}</label>`).join("")}
       </div>
-      <button type="button" class="btn btn-brass btn-small" data-dp="fahrt-anlegen" data-tag="${tag}">+ Fahrt anlegen (Grundzug, ${DP_GRUNDZUG_SITZE} Sitzplätze)</button>
+      <button type="button" id="dpAnlegenBtn" class="btn btn-brass btn-small" data-dp="fahrt-anlegen" data-tag="${tag}">${artSel === "regel" ? "+ Fahrtag anlegen (D3, D4, D5, D6)" : "+ Sonderzug anlegen"}</button>
     </div>` : "";
 
   const dienstZeilen = dienste.length ? dienste.map((d) => `<li>
@@ -657,22 +653,29 @@ el("main").addEventListener("click", async (e) => {
         await autoWeg();
       }
     } else if (aktion === "fahrt-anlegen" && istAdminUser) {
-      const zug = el("dpZugWahl").value;
-      const fahrtRef2 = doc(db, "fahrten", `${tag}_${zug}`);
-      if ((await getDoc(fahrtRef2)).exists()) { showToast("Diese Fahrt gibt es schon."); return; }
+      // Regelfahrtag: immer alle vier Züge. Alle anderen Fahrtarten: nur ein Sonderzug.
+      const art = el("dpArtWahl").value;
+      const zuege = art === "regel" ? ["d3", "d4", "d5", "d6"] : ["sonderzug"];
       let sonderOrte = null;
-      if (zug === "sonderzug") {
+      if (art !== "regel") {
         sonderOrte = Array.from(dpTage.querySelectorAll("[data-sonderort]:checked")).map((c) => c.dataset.sonderort);
         if (!sonderOrte.length) { showToast("Bitte mindestens einen Standort für den Sonderzug wählen."); return; }
       }
-      await setDoc(fahrtRef2, {
-        ...(sonderOrte ? { standorte: sonderOrte } : {}),
-        fahrtag: tag, zug, sitzplaetze: DP_GRUNDZUG_SITZE,
-        einzelperson: 0, familien: 0, gruppen: 0, wagen: [],
-        fahrtart: el("dpArtWahl").value,
-        fahrtText: el("dpArtWahl").value === "sonder" ? el("dpTextWahl").value.trim().slice(0, 40) : "",
-        erstellt: serverTimestamp(), aktualisiert: serverTimestamp()
-      });
+      let neu = 0;
+      for (const zug of zuege) {
+        const fahrtRef2 = doc(db, "fahrten", `${tag}_${zug}`);
+        if ((await getDoc(fahrtRef2)).exists()) continue;
+        await setDoc(fahrtRef2, {
+          ...(sonderOrte ? { standorte: sonderOrte } : {}),
+          fahrtag: tag, zug, sitzplaetze: DP_GRUNDZUG_SITZE,
+          einzelperson: 0, familien: 0, gruppen: 0, wagen: [],
+          fahrtart: art,
+          fahrtText: art === "sonder" ? el("dpTextWahl").value.trim().slice(0, 40) : "",
+          erstellt: serverTimestamp(), aktualisiert: serverTimestamp()
+        });
+        neu += 1;
+      }
+      if (!neu) { showToast("Diese Fahrt gibt es schon."); return; }
       // alle Fahrten eines Tages haben dieselbe Art
       const neuText = el("dpArtWahl").value === "sonder" ? el("dpTextWahl").value.trim().slice(0, 40) : "";
       for (const f of dpFahrtDocs.filter((x) => x.fahrtag === tag && (x.fahrtart !== el("dpArtWahl").value || (x.fahrtText || "") !== neuText))) {
@@ -681,7 +684,7 @@ el("main").addEventListener("click", async (e) => {
       dpArtWert = null; dpTextWert = null;
       const planId = `${tag}_${dpStandort}`;
       if (!dpPlaene[planId]) await setDoc(doc(db, "dienstplan", planId), { fahrtag: tag, standort: dpStandort, bedarf: DP_STANDARD_BEDARF }, { merge: true });
-      showToast(`Fahrt angelegt (Grundzug, ${DP_GRUNDZUG_SITZE} Sitzplätze).`);
+      showToast(neu > 1 ? `Fahrtag angelegt (${neu} Züge, je ${DP_GRUNDZUG_SITZE} Sitzplätze).` : `Fahrt angelegt (${DP_GRUNDZUG_SITZE} Sitzplätze).`);
     } else if (aktion === "fahrt-loeschen" && istAdminUser) {
       const f = dpFahrtDocs.find((x) => x.id === btn.dataset.id);
       if (!f) return;
@@ -763,10 +766,8 @@ dpTage.addEventListener("change", (e) => {
   if (e.target.id === "dpArtWahl") {
     dpArtWert = e.target.value;
     el("dpTextWahl").classList.toggle("hidden", dpArtWert !== "sonder");
-  }
-  if (e.target.id === "dpZugWahl") {
-    dpZugWert = e.target.value;
-    el("dpSonderOrteBox").classList.toggle("hidden", dpZugWert !== "sonderzug");
+    el("dpSonderOrteBox").classList.toggle("hidden", dpArtWert === "regel");
+    el("dpAnlegenBtn").textContent = dpArtWert === "regel" ? "+ Fahrtag anlegen (D3, D4, D5, D6)" : "+ Sonderzug anlegen";
   }
   if (e.target.dataset && e.target.dataset.sonderort) {
     const k = e.target.dataset.sonderort;

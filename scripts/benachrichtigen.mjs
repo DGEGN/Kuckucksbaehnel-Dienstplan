@@ -212,7 +212,7 @@ async function main() {
       const zeit = zeitText(x);
       const anzahl = await senden(
         pe.titel,
-        `${kurzDatum(tag)}: Dienst in ${STANDORTE[x.standort] || x.standort}${zeit ? ", " + zeit : ""}.${x.vertretungGesucht ? " (Vertretung wird gesucht)" : ""}`,
+        `${kurzDatum(tag)}: Dienst in ${STANDORTE[x.standort] || x.standort}${x.zug ? " (" + x.zug.toUpperCase() + ")" : ""}${zeit ? ", " + zeit : ""}.${x.vertretungGesucht ? " (Vertretung wird gesucht)" : ""}`,
         { nurUid: x.uid }
       );
       await ref.set({ uid: x.uid, anzahl, zeit: admin.firestore.FieldValue.serverTimestamp() });

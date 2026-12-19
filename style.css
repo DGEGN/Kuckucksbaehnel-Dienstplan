@@ -755,3 +755,6 @@ body.dp-only #viewToggle { display: none; }
 #loginReset { margin-top: 6px; }
 .app-version { text-align: center; opacity: 0.6; margin: 18px 0 30px; }
 #tabAdminBadge { margin-left: 4px; }
+
+/* Sonderzug: Standorte wählen */
+.dp-sonderorte:not(.hidden) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; width: 100%; }

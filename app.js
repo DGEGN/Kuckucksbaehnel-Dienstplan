@@ -266,6 +266,23 @@ const dpVertretung = el("dpVertretung");
 const dpTage = el("dpTage");
 
 const DP_STANDARD_BEDARF = 2;
+// Standard-Bedarf je Standort aus den Fahrten des Tages:
+// - Elmstein: derzeit kein Personal (Touristinfo übernimmt), hier einstellbar
+// - Lambrecht (Regelzüge): eine Person je Zug mit Verkauf (D3, D5)
+// - Sonderzug: nur dort Bedarf, wo er laut "standorte" hält
+const BEDARF_OHNE_PERSONAL = ["elmstein"];
+const BEDARF_LAMBRECHT_ZUEGE = ["d3", "d5"];
+function berechneStandardBedarf(standort, fahrten, standard) {
+  if (BEDARF_OHNE_PERSONAL.includes(standort)) return 0;
+  if (!fahrten.length) return standard;
+  const sonderHier = fahrten.some((f) => f.zug === "sonderzug" && (!Array.isArray(f.standorte) || f.standorte.includes(standort)));
+  const regel = fahrten.filter((f) => f.zug !== "sonderzug");
+  if (standort === "lambrecht") {
+    return regel.filter((f) => BEDARF_LAMBRECHT_ZUEGE.includes(f.zug)).length + (sonderHier ? standard : 0);
+  }
+  return (regel.length || sonderHier) ? standard : 0;
+}
+function dpStandardBedarf(tag, standort) { return berechneStandardBedarf(standort, dpFahrtDocs.filter((f) => f.fahrtag === tag), DP_STANDARD_BEDARF); }
 const DP_GRUNDZUG_SITZE = 300; // Grundzug beim Anlegen einer Fahrt aus dem Dienstplan
 const dpKalender = el("dpKalender");
 const dpZeitenBox = el("dpZeiten");
@@ -410,7 +427,7 @@ function dpTageFuerStandort(standort) {
 
 function dpTagStatus(tag) {
   const plan = dpPlaene[`${tag}_${dpStandort}`] || {};
-  const bedarf = Number.isInteger(plan.bedarf) ? plan.bedarf : DP_STANDARD_BEDARF;
+  const bedarf = Number.isInteger(plan.bedarf) ? plan.bedarf : dpStandardBedarf(tag, dpStandort);
   const ist = dpDienste.filter((d) => d.fahrtag === tag && d.standort === dpStandort).length;
   return { bedarf, ist };
 }
@@ -683,7 +700,6 @@ el("main").addEventListener("click", async (e) => {
       }
       dpArtWert = null; dpTextWert = null;
       const planId = `${tag}_${dpStandort}`;
-      if (!dpPlaene[planId]) await setDoc(doc(db, "dienstplan", planId), { fahrtag: tag, standort: dpStandort, bedarf: DP_STANDARD_BEDARF }, { merge: true });
       showToast(neu > 1 ? `Fahrtag angelegt (${neu} Züge, je ${DP_GRUNDZUG_SITZE} Sitzplätze).` : `Fahrt angelegt (${DP_GRUNDZUG_SITZE} Sitzplätze).`);
     } else if (aktion === "fahrt-loeschen" && istAdminUser) {
       const f = dpFahrtDocs.find((x) => x.id === btn.dataset.id);
@@ -747,10 +763,10 @@ el("main").addEventListener("click", async (e) => {
         fahrtag: tag, standort: dpStandort, uid: person.uid, name: person.name,
         von: von || "", bis: bis || "", vertretungGesucht: false, erstelltVon: currentUid, erstellt: serverTimestamp()
       });
-      await setDoc(doc(db, "dienstplan", planId), { fahrtag: tag, standort: dpStandort, bedarf: (dpPlaene[planId] && dpPlaene[planId].bedarf) ?? DP_STANDARD_BEDARF }, { merge: true });
+      await setDoc(doc(db, "dienstplan", planId), { fahrtag: tag, standort: dpStandort, bedarf: (dpPlaene[planId] && dpPlaene[planId].bedarf) ?? dpStandardBedarf(tag, dpStandort) }, { merge: true });
     } else if (aktion === "bedarf" && istAdminUser) {
       const planId = `${tag}_${dpStandort}`;
-      const alt = (dpPlaene[planId] && Number.isInteger(dpPlaene[planId].bedarf)) ? dpPlaene[planId].bedarf : DP_STANDARD_BEDARF;
+      const alt = (dpPlaene[planId] && Number.isInteger(dpPlaene[planId].bedarf)) ? dpPlaene[planId].bedarf : dpStandardBedarf(tag, dpStandort);
       const neu = Math.max(0, Math.min(30, alt + Number(btn.dataset.delta)));
       await setDoc(doc(db, "dienstplan", planId), { fahrtag: tag, standort: dpStandort, bedarf: neu }, { merge: true });
     }
@@ -832,7 +848,7 @@ function offeneDiensteText(tageVoraus) {
   tage.forEach((tag) => {
     const luecken = Object.keys(STANDORT_LABEL).map((st) => {
       const plan = dpPlaene[`${tag}_${st}`] || {};
-      const bedarf = Number.isInteger(plan.bedarf) ? plan.bedarf : DP_STANDARD_BEDARF;
+      const bedarf = Number.isInteger(plan.bedarf) ? plan.bedarf : dpStandardBedarf(tag, st);
       const ist = dpDienste.filter((d) => d.fahrtag === tag && d.standort === st).length;
       return bedarf - ist > 0 ? `${STANDORT_LABEL[st]} ${bedarf - ist}` : null;
     }).filter(Boolean);

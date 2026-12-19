@@ -8,6 +8,23 @@ const db = getFirestore(getApp());
 const auth = getAuth(getApp());
 const STANDORTE = { neustadt: "Neustadt", lambrecht: "Lambrecht", elmstein: "Elmstein" };
 const STANDARD_BEDARF = 2;
+// Standard-Bedarf je Standort aus den Fahrten des Tages:
+// - Elmstein: derzeit kein Personal (Touristinfo übernimmt), hier einstellbar
+// - Lambrecht (Regelzüge): eine Person je Zug mit Verkauf (D3, D5)
+// - Sonderzug: nur dort Bedarf, wo er laut "standorte" hält
+const BEDARF_OHNE_PERSONAL = ["elmstein"];
+const BEDARF_LAMBRECHT_ZUEGE = ["d3", "d5"];
+function berechneStandardBedarf(standort, fahrten, standard) {
+  if (BEDARF_OHNE_PERSONAL.includes(standort)) return 0;
+  if (!fahrten.length) return standard;
+  const sonderHier = fahrten.some((f) => f.zug === "sonderzug" && (!Array.isArray(f.standorte) || f.standorte.includes(standort)));
+  const regel = fahrten.filter((f) => f.zug !== "sonderzug");
+  if (standort === "lambrecht") {
+    return regel.filter((f) => BEDARF_LAMBRECHT_ZUEGE.includes(f.zug)).length + (sonderHier ? standard : 0);
+  }
+  return (regel.length || sonderHier) ? standard : 0;
+}
+
 const WT = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 const ZIEL = document.getElementById("dpTage");
 let eingabe = { tag: "", text: "" };
@@ -38,9 +55,10 @@ async function senden(titel, text) {
 async function offeneSenden(tag) {
   const dienste = await getDocs(query(collection(db, "dienste"), where("fahrtag", "==", tag)));
   const luecken = [];
+  const tagesFahrten = (await getDocs(query(collection(db, "fahrten"), where("fahrtag", "==", tag)))).docs.map((d) => d.data());
   for (const [st, name] of Object.entries(STANDORTE)) {
     const plan = await getDoc(doc(db, "dienstplan", `${tag}_${st}`));
-    const b = plan.exists() && Number.isInteger(plan.data().bedarf) ? plan.data().bedarf : STANDARD_BEDARF;
+    const b = plan.exists() && Number.isInteger(plan.data().bedarf) ? plan.data().bedarf : berechneStandardBedarf(st, tagesFahrten, STANDARD_BEDARF);
     const ist = dienste.docs.filter((d) => d.data().standort === st).length;
     if (b - ist > 0) luecken.push(`${name} ${b - ist}`);
   }

@@ -514,7 +514,7 @@ function renderDpTag(tag, heute) {
     </div>` : "";
 
   const dienstZeilen = dienste.length ? dienste.map((d) => `<li>
-      <span class="activity-desc">${escapeHtml(d.name)}${d.von ? " · " + escapeHtml(d.von) + (d.bis ? "–" + escapeHtml(d.bis) : "") : ""}${d.vertretungGesucht ? ' <span class="dp-chip dp-chip-warn">Vertretung gesucht</span>' : ""}</span>
+      <span class="activity-desc">${escapeHtml(d.name)}${d.zug ? " · " + (DP_ZUG_NAME[d.zug] || d.zug) : ""}${d.von ? " · " + escapeHtml(d.von) + (d.bis ? "–" + escapeHtml(d.bis) : "") : ""}${d.vertretungGesucht ? ' <span class="dp-chip dp-chip-warn">Vertretung gesucht</span>' : ""}</span>
       ${!vergangen && d.uid === currentUid ? `<button type="button" class="btn btn-ghost btn-small" data-dp="vertretung" data-id="${d.id}">${d.vertretungGesucht ? "Suche beenden" : "Vertretung suchen"}</button>` : ""}
       ${!vergangen && d.uid !== currentUid && d.vertretungGesucht ? `<button type="button" class="btn btn-brass btn-small" data-dp="uebernehmen" data-id="${d.id}">Übernehmen</button>` : ""}
       ${istAdminUser && !vergangen ? `<button type="button" class="activity-storno-btn" data-dp="entfernen" data-id="${d.id}">Entfernen</button>` : ""}
@@ -541,9 +541,14 @@ function renderDpTag(tag, heute) {
       </span>
     </div>` : "";
 
+  // Lambrecht: bei Regelzügen gibt es zwei Dienste (D3 und D5) – man kann einen oder beide übernehmen
+  const lambrechtDienste = dpStandort === "lambrecht" && fahrten.some((f) => f.zug === "d3") && fahrten.some((f) => f.zug === "d5");
   const verfMeine = !vergangen ? `<div class="dp-verf-meine">
         <span>Ich:</span>
-        ${["kann", "vielleicht", "kannnicht"].map((st) => `<button type="button" class="btn btn-small ${meineVerf && meineVerf.status === st ? "btn-brass" : "btn-ghost"}" data-dp="verf" data-tag="${tag}" data-status="${st}">${DP_STATUS_TEXT[st]}</button>`).join("")}
+        ${(lambrechtDienste
+          ? [["kann", "d3", "kann: 1. Dienst (D3)"], ["kann", "d5", "kann: 2. Dienst (D5)"], ["kann", "beide", "kann: beide Dienste"], ["vielleicht", "", "vielleicht"], ["kannnicht", "", "kann nicht"]]
+          : [["kann", "", "kann"], ["vielleicht", "", "vielleicht"], ["kannnicht", "", "kann nicht"]]
+        ).map(([st, dienst, text]) => `<button type="button" class="btn btn-small ${meineVerf && meineVerf.status === st && (!dienst || meineVerf.dienste === dienst) ? "btn-brass" : "btn-ghost"}" data-dp="verf" data-tag="${tag}" data-status="${st}" data-dienst="${dienst}">${text}</button>`).join("")}
         ${meineVerf ? `<button type="button" class="btn btn-ghost btn-small" data-dp="verf-weg" data-tag="${tag}">zurücknehmen</button>` : ""}
       </div>` : "";
 
@@ -651,20 +656,35 @@ el("main").addEventListener("click", async (e) => {
       if (!name) { showToast("Bitte zuerst oben deinen Namen speichern."); return; }
       const id = `${tag}_${dpStandort}_${currentUid}`;
       const autoId = `auto_${id}`;
-      const autoWeg = async () => {
-        const a = dpDienste.find((d) => d.id === autoId && d.auto === true && d.uid === currentUid);
-        if (a) await deleteDoc(doc(db, "dienste", autoId));
+      const autoIds = [autoId, `${autoId}_d3`, `${autoId}_d5`];
+      const autoWeg = async (behalte = []) => {
+        for (const aid of autoIds) {
+          if (behalte.includes(aid)) continue;
+          const a = dpDienste.find((d) => d.id === aid && d.auto === true && d.uid === currentUid);
+          if (a) await deleteDoc(doc(db, "dienste", aid));
+        }
       };
       if (aktion === "verf-weg") { await deleteDoc(doc(db, "verfuegbarkeit", id)); await autoWeg(); return; }
       let notiz = "";
       if (btn.dataset.status !== "kann") notiz = (prompt("Optionaler Hinweis (z. B. ab 12 Uhr möglich) – leer lassen für keinen:") || "").trim().slice(0, 100);
-      await setDoc(doc(db, "verfuegbarkeit", id), { fahrtag: tag, standort: dpStandort, uid: currentUid, name, status: btn.dataset.status, notiz, aktualisiert: serverTimestamp() });
+      const wahl = btn.dataset.dienst || ""; // Lambrecht: "d3", "d5" oder "beide"
+      await setDoc(doc(db, "verfuegbarkeit", id), { fahrtag: tag, standort: dpStandort, uid: currentUid, name, status: btn.dataset.status, ...(wahl ? { dienste: wahl } : {}), notiz, aktualisiert: serverTimestamp() });
       // „Kann" = wird automatisch eingeplant; jede andere Antwort nimmt die automatische Einplanung zurück
       if (btn.dataset.status === "kann") {
-        const schonDa = dpDienste.some((d) => d.fahrtag === tag && d.standort === dpStandort && d.uid === currentUid);
-        if (!schonDa) {
-          await setDoc(doc(db, "dienste", autoId), { fahrtag: tag, standort: dpStandort, uid: currentUid, name, von: dpTagZeit(tag, dpStandort).von, bis: dpTagZeit(tag, dpStandort).bis, vertretungGesucht: false, auto: true, erstelltVon: currentUid, erstellt: serverTimestamp() });
-          showToast("Du bist eingeplant.");
+        const manuell = dpDienste.some((d) => d.fahrtag === tag && d.standort === dpStandort && d.uid === currentUid && !autoIds.includes(d.id));
+        if (!manuell) {
+          const gewuenscht = wahl === "d3" ? ["d3"] : wahl === "d5" ? ["d5"] : wahl === "beide" ? ["d3", "d5"] : [null];
+          const behalte = gewuenscht.map((z) => (z ? `${autoId}_${z}` : autoId));
+          await autoWeg(behalte); // z. B. von „beide“ auf nur „D3“ gewechselt
+          let neu = 0;
+          for (const z of gewuenscht) {
+            const aid = z ? `${autoId}_${z}` : autoId;
+            if (dpDienste.some((d) => d.id === aid)) continue;
+            const zeit = z ? (dpZeiten[`${dpTagArt(tag)}_${z}_${dpStandort}`] || {}) : dpTagZeit(tag, dpStandort);
+            await setDoc(doc(db, "dienste", aid), { fahrtag: tag, standort: dpStandort, uid: currentUid, name, ...(z ? { zug: z } : {}), von: zeit.von || "", bis: zeit.bis || "", vertretungGesucht: false, auto: true, erstelltVon: currentUid, erstellt: serverTimestamp() });
+            neu += 1;
+          }
+          if (neu) showToast(gewuenscht.length > 1 ? "Du bist für beide Dienste eingeplant." : "Du bist eingeplant.");
         }
       } else {
         await autoWeg();

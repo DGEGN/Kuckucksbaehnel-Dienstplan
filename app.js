@@ -926,8 +926,12 @@ async function holeToken() {
 
 async function tokenSpeichern(token) {
   const m = dpMitarbeiter.find((x) => x.uid === currentUid);
-  await setDoc(doc(db, "pushTokens", currentUid), {
-    tokens: arrayUnion(token), name: (m && m.name) || "", email: currentEmail, aktualisiert: serverTimestamp()
+  // Alte Tokens (neu installierte Apps, gelöschte Browserdaten) häufen sich an: nur die letzten 7 behalten
+  const ref = doc(db, "pushTokens", currentUid);
+  let alt = [];
+  try { const sn = await getDoc(ref); if (sn.exists()) alt = (sn.data().tokens || []).filter((t) => t !== token); } catch (e) { /* ignorieren */ }
+  await setDoc(ref, {
+    tokens: [...alt.slice(-7), token], name: (m && m.name) || "", email: currentEmail, aktualisiert: serverTimestamp()
   }, { merge: true });
   try { localStorage.setItem(LS_TOKEN, token); } catch (e) { /* ignorieren */ }
 }
